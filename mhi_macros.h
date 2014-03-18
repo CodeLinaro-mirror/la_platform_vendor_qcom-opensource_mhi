@@ -24,7 +24,7 @@
 #define ELEMENT_GAP 1
 #define MHI_EPID 4
 
-#define MAX_NR_MSI 2
+#define MAX_NR_MSI 3
 #define SOFTWARE_EVENT_RING 0
 
 #define EVENT_RINGS_ALLOCATED 3
@@ -199,8 +199,8 @@
 	((((_PKT)->type).info >> MHI_##_FIELD ## __SHIFT) & \
 	 MHI_##_FIELD ## __MASK)
 
-#define HIGH_WORD(_x) ((u32)((_x) >> 32) & 0xFFFFFFFF)
-#define LOW_WORD(_x) ((u32)(_x) & 0xFFFFFFFF)
+#define HIGH_WORD(_x) ((u32)((((u64)(_x)) >> 32) & 0xFFFFFFFF))
+#define LOW_WORD(_x) ((u32)(((u64)(_x)) & 0xFFFFFFFF))
 
 #define MHI_REG_WRITE(_base, _offset, _val) \
 	do { \
@@ -291,4 +291,7 @@
 	(_CTXT)->mhi_intmodt |= new_val; \
 };
 
+#define MHI_GET_EV_CTXT(_FIELD, _CTXT) \
+	(((_CTXT)->mhi_intmodt >> MHI_##_FIELD ## __SHIFT) & \
+				 MHI_##_FIELD ## __MASK)
 #endif
