@@ -372,8 +372,8 @@ typedef struct mhi_control_seg {
 } mhi_control_seg;
 
 typedef struct mhi_counters {
-	u32 pkts_to_dev;
-	u32 pkts_from_dev;
+	u32 empty_ring_removal;
+	u32 pkts_xferd;
 	u32 ev_processed;
 } mhi_counters;
 
@@ -565,8 +565,8 @@ MHI_STATUS process_SBL_transition(mhi_device_ctxt *mhi_dev_ctxt,
 MHI_STATUS mhi_wait_for_link_stability(mhi_device_ctxt *mhi_dev_ctxt);
 void conditional_db_write(mhi_device_ctxt *mhi_dev_ctxt, u32 chan);
 
-MHI_STATUS mhi_initiate_M3(mhi_device_ctxt *mhi_dev_ctxt);
-MHI_STATUS mhi_initiate_M0(mhi_device_ctxt *mhi_dev_ctxt);
+int mhi_initiate_M3(mhi_device_ctxt *mhi_dev_ctxt);
+int mhi_initiate_M0(mhi_device_ctxt *mhi_dev_ctxt);
 enum hrtimer_restart mhi_initiate_M1(struct hrtimer *timer);
 int mhi_suspend(struct pci_dev *dev, pm_message_t state);
 int mhi_resume(struct pci_dev *dev);
@@ -579,6 +579,7 @@ int mhi_init_pm_sysfs(struct device *dev);
 MHI_STATUS mhi_init_timers(mhi_device_ctxt *mhi_dev_ctxt);
 void mhi_remove(struct pci_dev *mhi_device);
 int mhi_startup_thread(void *ctxt);
+int mhi_get_chan_max_buffers(u32 chan);
 int rmnet_mhi_remove(struct pci_dev *dev);
 
 #endif
