@@ -23,8 +23,10 @@
 #define CMD_EL_PER_RING 128
 #define ELEMENT_GAP 1
 #define MHI_EPID 4
+#define MHI_MAX_RESUME_TIMEOUT 5000
+#define MHI_MAX_SUSPEND_TIMEOUT 5000
 
-#define MAX_NR_MSI 2
+#define MAX_NR_MSI 3
 #define SOFTWARE_EVENT_RING 0
 
 #define EVENT_RINGS_ALLOCATED 3
@@ -50,7 +52,7 @@
 #define MHI_DATA_SEG_WINDOW_END_ADDR 0x3E800000ULL
 
 #define MHI_MAX_TIMEOUT_MS 20000UL
-#define MHI_M1_ENTRY_DELAY_MS 30
+#define MHI_M1_ENTRY_DELAY_MS 100
 
 /* MHI GPIOs */
 #define MHI_DEVICE_WAKE_GPIO 108
@@ -142,6 +144,12 @@
 			MHI_EV_STATE__SHIFT) & \
 		MHI_EV_STATE__MASK)
 
+#define EXEC_ENV
+#define MHI_EXEC_ENV__MASK (0xFF)
+#define MHI_EXEC_ENV__SHIFT (24)
+#define MHI_READ_EXEC_ENV(_PKT) ((((_PKT)->ee_event_pkt).exec_env>> \
+			MHI_EXEC_ENV__SHIFT) & \
+		MHI_EXEC_ENV__MASK)
 
 /* MacroS for reading common "info" field for TRBs*/
 #define TX_TRB_CHAIN
@@ -285,4 +293,7 @@
 	(_CTXT)->mhi_intmodt |= new_val; \
 };
 
+#define MHI_GET_EV_CTXT(_FIELD, _CTXT) \
+	(((_CTXT)->mhi_intmodt >> MHI_##_FIELD ## __SHIFT) & \
+				 MHI_##_FIELD ## __MASK)
 #endif

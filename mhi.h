@@ -13,12 +13,14 @@
 #ifndef _H_MHI
 #define _H_MHI
 
+#include <msm_mhi.h>
 #include "mhi_macros.h"
 #include <linux/types.h>
 #include <linux/spinlock_types.h>
 #include <linux/hrtimer.h>
 #include <linux/pm.h>
 #include <linux/completion.h>
+
 
 typedef struct osal_thread osal_thread;
 typedef struct mhi_meminfo mhi_meminfo;
@@ -57,89 +59,6 @@ typedef struct pcie_core_info {
 	u32 irq_base;
 	u32 max_nr_msis;
 } pcie_core_info;
-
-typedef enum MHI_STATUS {
-	MHI_STATUS_SUCCESS = 0,
-	MHI_STATUS_ERROR = 1,
-	MHI_STATUS_DEV_NOT_FOUND = 2,
-	MHI_STATUS_RING_FULL = 3,
-	MHI_STATUS_RING_EMPTY = 4,
-	MHI_STATUS_ALLOC_ERROR = 5,
-	MHI_STATUS_OBJ_BUSY = 6,
-	MHI_STATUS_DEVICE_NOT_READY = 7,
-	MHI_STATUS_INACTIVE = 8,
-	MHI_STATUS_BAD_STATE = 9,
-	MHI_STATUS_CHAN_NOT_READY = 10,
-	MHI_STATUS_CMD_PENDING = 11,
-	MHI_STATUS_LINK_DOWN = 12,
-	MHI_STATUS_ALREADY_REGISTERED = 13,
-	MHI_STATUS_USERSPACE_MEM_ERR = 14,
-	MHI_STATUS_BAD_HANDLE = 15,
-	MHI_STATUS_INVALID_CHAN_ERR = 16,
-	MHI_STATUS_reserved = 0x80000000
-} MHI_STATUS;
-
-typedef enum MHI_CLIENT_CHANNEL {
-	MHI_CLIENT_LOOPBACK_OUT = 0,
-	MHI_CLIENT_LOOPBACK_IN = 1,
-	MHI_CLIENT_SAHARA_OUT = 2,
-	MHI_CLIENT_SAHARA_IN = 3,
-	MHI_CLIENT_DIAG_OUT = 4,
-	MHI_CLIENT_DIAG_IN = 5,
-	MHI_CLIENT_SSR_OUT = 6,
-	MHI_CLIENT_SSR_IN = 7,
-	MHI_CLIENT_QDSS_OUT = 8,
-	MHI_CLIENT_QDSS_IN = 9,
-	MHI_CLIENT_EFS_OUT = 10,
-	MHI_CLIENT_EFS_IN = 11,
-	MHI_CLIENT_MBIM_OUT = 12,
-	MHI_CLIENT_MBIM_IN = 13,
-	MHI_CLIENT_QMI_OUT = 14,
-	MHI_CLIENT_QMI_IN = 15,
-	MHI_CLIENT_IP_CTRL_0_OUT = 16,
-	MHI_CLIENT_IP_CTRL_0_IN = 17,
-	MHI_CLIENT_IP_CTRL_1_OUT = 18,
-	MHI_CLIENT_IP_CTRL_1_IN = 19,
-	MHI_CLIENT_IP_CTRL_2_OUT = 20,
-	MHI_CLIENT_IP_CTRL_2_IN = 21,
-	MHI_CLIENT_IP_CTRL_3_OUT = 22,
-	MHI_CLIENT_IP_CTRL_3_IN = 23,
-	MHI_CLIENT_IP_CTRL_4_OUT = 24,
-	MHI_CLIENT_IP_CTRL_4_IN = 25,
-	MHI_CLIENT_IP_CTRL_5_OUT = 26,
-	MHI_CLIENT_IP_CTRL_5_IN = 27,
-	MHI_CLIENT_IP_CTRL_6_OUT = 28,
-	MHI_CLIENT_IP_CTRL_6_IN = 29,
-	MHI_CLIENT_IP_CTRL_7_OUT = 30,
-	MHI_CLIENT_IP_CTRL_7_IN = 31,
-	MHI_CLIENT_DUN_OUT = 32,
-	MHI_CLIENT_DUN_IN = 33,
-	MHI_CLIENT_IP_SW_0_OUT = 34,
-	MHI_CLIENT_IP_SW_0_IN = 35,
-	MHI_CLIENT_IP_SW_1_OUT = 36,
-	MHI_CLIENT_IP_SW_1_IN = 37,
-	MHI_CLIENT_IP_SW_2_OUT = 38,
-	MHI_CLIENT_IP_SW_2_IN = 39,
-	MHI_CLIENT_IP_SW_3_OUT = 40,
-	MHI_CLIENT_IP_SW_3_IN = 41,
-	MHI_CLIENT_CSVT_OUT = 42,
-	MHI_CLIENT_CSVT_IN = 43,
-	MHI_CLIENT_SMCT_OUT = 44,
-	MHI_CLIENT_SMCT_IN = 45,
-	MHI_CLIENT_RESERVED_1_LOWER = 46,
-	MHI_CLIENT_RESERVED_1_UPPER = 99,
-	MHI_CLIENT_IP_HW_0_OUT = 100,
-	MHI_CLIENT_IP_HW_0_IN = 101,
-	MHI_CLIENT_IP_HW_1_OUT = 102,
-	MHI_CLIENT_IP_HW_1_IN = 103,
-	MHI_CLIENT_IP_HW_2_OUT = 104,
-	MHI_CLIENT_IP_HW_2_IN = 105,
-	MHI_CLIENT_IP_HW_3_OUT = 106,
-	MHI_CLIENT_IP_HW_3_IN = 107,
-	MHI_CLIENT_RESERVED_2_LOWER = 108,
-	MHI_CLIENT_RESERVED_2_UPPER = 127,
-	MHI_MAX_CHANNELS = 108
-} MHI_CLIENT_CHANNEL;
 
 typedef struct bhi_ctxt_t {
 	uintptr_t bhi_base;
@@ -202,8 +121,8 @@ typedef enum MHI_STATE {
 	MHI_STATE_M1 = 0x3,
 	MHI_STATE_M2 = 0x4,
 	MHI_STATE_M3 = 0x5,
-	MHI_STATE_LIMIT = 0x6,
 	MHI_STATE_BHI  = 0x7,
+	MHI_STATE_LIMIT = 0x8,
 	MHI_STATE_reserved = 0x80000000
 } MHI_STATE;
 
@@ -260,6 +179,7 @@ typedef enum MHI_PKT_TYPE {
 	MHI_PKT_TYPE_STATE_CHANGE_EVENT = 0x20,
 	MHI_PKT_TYPE_CMD_COMPLETION_EVENT = 0x21,
 	MHI_PKT_TYPE_TX_EVENT = 0x22,
+	MHI_PKT_TYPE_EE_EVENT = 0x40,
 } MHI_PKT_TYPE;
 
 #pragma pack(1)
@@ -295,6 +215,11 @@ typedef struct mhi_stop_chan_cmd_pkt {
 	u32 reserved3;
 	u32 info;
 } mhi_stop_chan_cmd_pkt;
+typedef struct mhi_ee_state_change_event {
+	u64 reserved1;
+	u32 exec_env;
+	u32 info;
+} mhi_ee_state_change_event;
 
 typedef struct mhi_xfer_event_pkt {
 	volatile u64 xfer_ptr;
@@ -331,6 +256,7 @@ typedef union mhi_event_pkt {
 	mhi_xfer_event_pkt xfer_event_pkt;
 	mhi_cmd_complete_event_pkt cmd_complete_event_pkt;
 	mhi_state_change_event_pkt state_change_event_pkt;
+	mhi_ee_state_change_event ee_event_pkt;
 	mhi_xfer_event_pkt type;
 } mhi_event_pkt;
 
@@ -394,15 +320,34 @@ typedef enum MHI_STATE_TRANSITION {
 	STATE_TRANSITION_M2 = 0x4,
 	STATE_TRANSITION_M3 = 0x5,
 	STATE_TRANSITION_BHI = 0x6,
+	STATE_TRANSITION_SBL = 0x7,
+	STATE_TRANSITION_AMSS = 0x8,
 	STATE_TRANSITION_SYS_ERR = 0xFF,
 	STATE_TRANSITION_reserved = 0x80000000
 } MHI_STATE_TRANSITION;
 
+typedef enum MHI_EXEC_ENV {
+	MHI_EXEC_ENV_SBL = 0x1,
+	MHI_EXEC_ENV_AMSS = 0x2,
+} MHI_EXEC_ENV;
 typedef struct mhi_state_work_item {
 	MHI_STATE_TRANSITION new_state;
 } mhi_state_work_item;
 
-
+typedef struct mhi_client_handle {
+	mhi_device_ctxt *mhi_dev_ctxt;
+	mhi_client_info_t client_info;
+	struct completion chan_close_complete;
+	void *user_data;
+	u32 chan;
+	mhi_result result;
+	u32 device_index;
+	u32 event_ring_index;
+	u32 msi_vec;
+	u32 cb_mod;
+	u32 intmod_t;
+	u32 pkt_count;
+} mhi_client_handle;
 typedef enum MHI_EVENT_POLLING {
 	MHI_EVENT_POLLING_DISABLED = 0x0,
 	MHI_EVENT_POLLING_ENABLED = 0x1,
@@ -426,38 +371,11 @@ typedef struct mhi_control_seg {
 	u32 padding;
 } mhi_control_seg;
 
-typedef struct mhi_result {
-	void *user_data;
-	void *payload_buf;
-	u32 bytes_xferd;
-	MHI_STATUS transaction_status;
-} mhi_result;
-
 typedef struct mhi_counters {
-	u32 pkts_to_dev;
-	u32 pkts_from_dev;
+	u32 empty_ring_removal;
+	u32 pkts_xferd;
 	u32 ev_processed;
 } mhi_counters;
-
-typedef struct mhi_client_info_t {
-	void (*mhi_xfer_cb)(mhi_result *);
-	void (*mhi_chan_reset_cb)(void *user_data);
-	u32 cb_mod;
-} mhi_client_info_t;
-
-typedef struct mhi_client_handle {
-	mhi_device_ctxt *mhi_dev_ctxt;
-	mhi_client_info_t client_info;
-	struct completion chan_close_complete;
-	void *user_data;
-	u32 chan;
-	mhi_result result;
-	u32 device_index;
-	u32 event_ring_index;
-	u32 msi_vec;
-	u32 cb_mod;
-	u32 pkt_count;
-} mhi_client_handle;
 
 struct mhi_device_ctxt {
 	mhi_pcie_dev_info *dev_info;
@@ -486,13 +404,15 @@ struct mhi_device_ctxt {
 	wait_queue_head_t *state_change_event_handle;
 	wait_queue_head_t *M0_event;
 	wait_queue_head_t *M3_event;
+	wait_queue_head_t *chan_start_complete;
 	u32 pending_M3;
-	atomic_t mhi_chan_db_order[MHI_MAX_CHANNELS];
+	u32 mhi_chan_db_order[MHI_MAX_CHANNELS];
 	spinlock_t *db_write_lock;
-
+	u32 mhi_ev_db_order[EVENT_RINGS_ALLOCATED];
 	MHI_THREAD_STATE event_thread_state;
 	MHI_THREAD_STATE state_change_thread_state;
-
+	struct platform_device *mhi_uci_dev;
+	struct platform_device *mhi_rmnet_dev;
 
 	volatile u32 kill_threads;
 	mhi_state_work_queue state_change_work_item_list;
@@ -500,8 +420,11 @@ struct mhi_device_ctxt {
 	atomic_t data_pending;
 	u32 mhi_initialized;
 	atomic_t events_pending;
+	atomic_t start_cmd_pending_ack;
+	u32 cmd_ring_order;
 	u32 alloced_ev_rings[EVENT_RINGS_ALLOCATED];
 	u32 ev_ring_props[EVENT_RINGS_ALLOCATED];
+	u32 msi_counter[EVENT_RINGS_ALLOCATED];
 	u32 hw_intmod_rate;
 	u32 outbound_evmod_rate;
 	u32 m0_m1;
@@ -560,8 +483,6 @@ MHI_STATUS mhi_queue_tx_pkt(mhi_device_ctxt *mhi_dev_ctxt,
 				MHI_CLIENT_CHANNEL chan,
 				void *payload,
 				size_t payload_size);
-MHI_STATUS mhi_reset_channel(mhi_device_ctxt *mhi_dev_ctxt, u32 chan_id);
-
 MHI_STATUS mhi_cmd_ring_init(mhi_cmd_ctxt *cmd_ring_id,
 			uintptr_t trb_list_phy, uintptr_t trb_list_virt,
 			size_t el_per_ring, mhi_ring *ring);
@@ -607,22 +528,9 @@ MHI_STATUS validate_ev_el_addr(mhi_ring *ring, uintptr_t addr);
 MHI_STATUS mhi_spawn_threads(mhi_device_ctxt *mhi_dev_ctxt);
 
 void assert_device_wake(void);
-void mhi_mask_irq(mhi_client_handle *client_handle);
-void mhi_unmask_irq(mhi_client_handle *client_handle);
-mhi_result *mhi_poll(mhi_client_handle *client_handle);
-MHI_STATUS mhi_open_channel(mhi_client_handle **client_handle,
-		MHI_CLIENT_CHANNEL chan, s32 device_index,
-		mhi_client_info_t *cbs, void *user_data);
-void mhi_close_channel(mhi_client_handle *client_handle);
-MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
-		uintptr_t buf, size_t buf_len, u32 chain, u32 eob);
-MHI_STATUS mhi_client_recycle_trb(mhi_client_handle *client_handle);
-void mhi_poll_inbound(mhi_client_handle *client_handle,
-			uintptr_t *buf, ssize_t *buf_size);
-int get_free_trbs(mhi_client_handle *client_handle);
+
 MHI_STATUS reset_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt);
 MHI_STATUS start_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt);
-
 MHI_STATUS parse_outbound(mhi_device_ctxt *mhi_dev_ctxt, u32 chan,
 			mhi_xfer_pkt *local_ev_trb_loc, u16 xfer_len);
 MHI_STATUS parse_inbound(mhi_device_ctxt *mhi_dev_ctxt, u32 chan,
@@ -651,11 +559,15 @@ MHI_STATUS process_SYSERR_transition(mhi_device_ctxt *mhi_dev_ctxt,
 			mhi_state_work_item *cur_work_item);
 MHI_STATUS process_BHI_transition(mhi_device_ctxt *mhi_dev_ctxt,
 			mhi_state_work_item *cur_work_item);
-MHI_STATUS mhi_wait_for_link_stability(mhi_device_ctxt *mhi_dev_ctxt);
-void conditional_db_write(mhi_device_ctxt *mhi_dev_ctxt, u32 chan);
-
-MHI_STATUS mhi_initiate_M3(mhi_device_ctxt *mhi_dev_ctxt);
-MHI_STATUS mhi_initiate_M0(mhi_device_ctxt *mhi_dev_ctxt);
+MHI_STATUS process_AMSS_transition(mhi_device_ctxt *mhi_dev_ctxt,
+				mhi_state_work_item *cur_work_item);
+MHI_STATUS process_SBL_transition(mhi_device_ctxt *mhi_dev_ctxt,
+				mhi_state_work_item *cur_work_item);
+MHI_STATUS mhi_wait_for_mdm(mhi_device_ctxt *mhi_dev_ctxt);
+void conditional_chan_db_write(mhi_device_ctxt *mhi_dev_ctxt, u32 chan);
+void ring_all_ev_dbs(mhi_device_ctxt *mhi_dev_ctxt);
+int mhi_initiate_M3(mhi_device_ctxt *mhi_dev_ctxt);
+int mhi_initiate_M0(mhi_device_ctxt *mhi_dev_ctxt);
 enum hrtimer_restart mhi_initiate_M1(struct hrtimer *timer);
 int mhi_suspend(struct pci_dev *dev, pm_message_t state);
 int mhi_resume(struct pci_dev *dev);
@@ -668,6 +580,8 @@ int mhi_init_pm_sysfs(struct device *dev);
 MHI_STATUS mhi_init_timers(mhi_device_ctxt *mhi_dev_ctxt);
 void mhi_remove(struct pci_dev *mhi_device);
 int mhi_startup_thread(void *ctxt);
+int mhi_get_chan_max_buffers(u32 chan);
 int rmnet_mhi_remove(struct pci_dev *dev);
+void ring_all_cmd_dbs(mhi_device_ctxt *mhi_dev_ctxt);
 
 #endif
