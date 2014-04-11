@@ -15,6 +15,7 @@
 #include "mhi_macros.h"
 
 extern struct pci_driver mhi_pcie_driver;
+extern u32 mhi_performance_mode;
 
 int mhi_init_pcie_device(mhi_pcie_dev_info *mhi_pcie_dev)
 {
@@ -80,26 +81,26 @@ mhi_pcie_read_ep_config_err:
 int mhi_init_gpios(mhi_pcie_dev_info *mhi_pcie_dev)
 {
 	int ret_val = 0;
-	mhi_log(MHI_MSG_VERBOSE | MHI_DBG_POWER,
+	mhi_log(MHI_MSG_VERBOSE,
 			"Attempting to grab DEVICE_WAKE gpio\n");
 
 	ret_val = gpio_request(MHI_DEVICE_WAKE_GPIO, "mhi");
 	if (ret_val) {
-		mhi_log(MHI_MSG_VERBOSE | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 			"Could not obtain device WAKE gpio\n");
 	}
-	mhi_log(MHI_MSG_VERBOSE | MHI_DBG_POWER,
+	mhi_log(MHI_MSG_VERBOSE,
 		"Attempting to set output direction to DEVICE_WAKE gpio\n");
 	/* This GPIO must never sleep as it can be set in timer ctxt */
 	gpio_set_value_cansleep(MHI_DEVICE_WAKE_GPIO, 0);
 	if (ret_val)
-		mhi_log(MHI_MSG_ERROR | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 		"Could not set GPIO to not sleep!\n");
 
 	ret_val = gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
 
 	if (ret_val) {
-		mhi_log(MHI_MSG_ERROR | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 			"Failed to set output direction of DEVICE_WAKE gpio\n");
 		goto mhi_gpio_dir_err;
 	}
@@ -157,6 +158,9 @@ MHI_STATUS mhi_open_channel(mhi_client_handle **client_handle,
 		(*client_handle)->cb_mod = client_info->cb_mod;
 	else
 		(*client_handle)->cb_mod = 1;
+
+	if (MHI_CLIENT_IP_HW_0_OUT == chan)
+		(*client_handle)->intmod_t = 3;
 	mhi_log(MHI_MSG_VERBOSE,
 		"Successfuly started chan 0x%x\n", chan);
 
@@ -173,11 +177,6 @@ void mhi_close_channel(mhi_client_handle *mhi_handle)
 	chan = mhi_handle->chan;
 	mhi_log(MHI_MSG_INFO, "Client attempting to close chan 0x%x\n", chan);
 	index = mhi_handle->device_index;
-	/*
-	mhi_send_cmd(mhi_handle->mhi_dev_ctxt,
-			MHI_COMMAND_RESET_CHAN,
-			chan);
-	wait_for_completion_interruptible(&mhi_handle->chan_close_complete);*/
 	mhi_log(MHI_MSG_INFO, "Chan 0x%x confirmed closed.\n", chan);
 	mhi_handle->mhi_dev_ctxt->client_handle_list[mhi_handle->chan] = NULL;
 	atomic_dec(&(mhi_devices.device_list[index].ref_count));
@@ -207,7 +206,7 @@ MHI_STATUS mhi_add_elements_to_event_rings(mhi_device_ctxt *mhi_dev_ctxt,
 			return MHI_STATUS_ERROR;
 		}
 		break;
-	case STATE_TRANSITION_M0:
+	case STATE_TRANSITION_AMSS:
 		ret_val = mhi_init_event_ring(mhi_dev_ctxt,
 			 EV_EL_PER_RING,
 			 mhi_dev_ctxt->alloced_ev_rings[SECONDARY_EVENT_RING]);
@@ -276,20 +275,15 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	mhi_dev_ctxt = client_handle->mhi_dev_ctxt;
 	chan = client_handle->chan;
 
-	if (mhi_dev_ctxt->mhi_ctrl_seg->mhi_cc_list[chan].mhi_chan_state !=
-			MHI_CHAN_STATE_RUNNING)
-		return MHI_STATUS_CHAN_NOT_READY ;
 
-	/* Bump up the vote for pending data */
-	read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
+		/* Bump up the vote for pending data */
+		read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
 
-	if (1 == atomic_add_return(1, &mhi_dev_ctxt->data_pending)) {
-		hrtimer_try_to_cancel(&mhi_dev_ctxt->inactivity_tmr);
-		mhi_dev_ctxt->m1_m0++;
-	}
+	atomic_inc(&mhi_dev_ctxt->data_pending);
+	mhi_dev_ctxt->m1_m0++;
 	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
-
 	read_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
+
 
 	/* Add the TRB to the correct transfer ring */
 	ret_val = ctxt_add_element(&mhi_dev_ctxt->mhi_local_chan_ctxt[chan],
@@ -304,7 +298,11 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	get_element_index(&mhi_dev_ctxt->mhi_local_chan_ctxt[chan],
 				pkt_loc, &trb_index);
 
-	MHI_TRB_SET_INFO(TX_TRB_BEI, pkt_loc, 0);
+	if (0 != client_handle->intmod_t)
+		MHI_TRB_SET_INFO(TX_TRB_BEI, pkt_loc, 1);
+	else
+		MHI_TRB_SET_INFO(TX_TRB_BEI, pkt_loc, 0);
+
 	MHI_TRB_SET_INFO(TX_TRB_IEOT, pkt_loc, 1);
 	MHI_TRB_SET_INFO(TX_TRB_CHAIN, pkt_loc, chain);
 	MHI_TRB_SET_INFO(TX_TRB_IEOB, pkt_loc, eob);
@@ -313,8 +311,8 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 
 	if (MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
 		MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) {
-		atomic_inc(&mhi_dev_ctxt->mhi_chan_db_order[chan]);
 		spin_lock(&mhi_dev_ctxt->db_write_lock[chan]);
+		mhi_dev_ctxt->mhi_chan_db_order[chan]++;
 		db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp);
 		MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr, chan, db_value);
@@ -326,11 +324,7 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	}
 	/* If there are no clients still sending we can trigger our
 	 * inactivity timer */
-	if (0 == atomic_sub_return(1, &mhi_dev_ctxt->data_pending)) {
-		hrtimer_start(&mhi_dev_ctxt->inactivity_tmr,
-			mhi_dev_ctxt->inactivity_timeout,
-			HRTIMER_MODE_REL);
-	}
+	atomic_dec(&mhi_dev_ctxt->data_pending);
 	return MHI_STATUS_SUCCESS;
 error:
 	atomic_dec(&mhi_dev_ctxt->data_pending);
@@ -363,7 +357,7 @@ MHI_STATUS mhi_send_cmd(mhi_device_ctxt *mhi_dev_ctxt,
 			"Invalid channel id, received id: 0x%x", chan);
 		goto error_general;
 	}
-
+	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
 	/*If there is a cmd pending a device confirmation, do not send anymore
 	  for this channel */
 	if (MHI_CMD_PENDING == mhi_dev_ctxt->mhi_chan_pend_cmd_ack[chan])
@@ -440,9 +434,14 @@ MHI_STATUS mhi_send_cmd(mhi_device_ctxt *mhi_dev_ctxt,
 	}
 	db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_cmd_ctxt->wp);
-
 	mhi_dev_ctxt->mhi_chan_pend_cmd_ack[chan] = MHI_CMD_PENDING;
-	MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr, 0, db_value);
+
+	if (MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
+		MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) {
+		mhi_dev_ctxt->cmd_ring_order++;
+		MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr, 0, db_value);
+	}
+	mhi_log(MHI_MSG_VERBOSE, "Sent command 0x%x for chan 0x%x\n", cmd, chan);
 	mutex_unlock(&mhi_dev_ctxt->mhi_cmd_mutex_list[PRIMARY_CMD_RING]);
 
 	return MHI_STATUS_SUCCESS;
@@ -559,7 +558,7 @@ MHI_STATUS parse_xfer_event(mhi_device_ctxt *ctxt, mhi_event_pkt *event)
 				parse_outbound(mhi_dev_ctxt, chan,
 						local_ev_trb_loc, xfer_len);
 			}
-			mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_from_dev++;
+			mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_xferd++;
 			if (local_trb_loc ==
 				(mhi_xfer_pkt *)local_chan_ctxt->rp) {
 				mhi_log(MHI_MSG_CRITICAL,
@@ -628,17 +627,35 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 	    MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) {
 		switch (ring_type) {
 		case MHI_RING_TYPE_CMD_RING:
+		{
+			struct mutex *cmd_mutex = NULL;
+			cmd_mutex =
+				&mhi_dev_ctxt->mhi_cmd_mutex_list[PRIMARY_CMD_RING];
+			mutex_lock(cmd_mutex);
+			mhi_dev_ctxt->cmd_ring_order = 1;
 			MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr,
 					ring_index, db_value);
+			mutex_unlock(cmd_mutex);
 			break;
+		}
 		case MHI_RING_TYPE_EVENT_RING:
-			MHI_WRITE_DB(mhi_dev_ctxt->event_db_addr,
-					ring_index, db_value);
+		{
+			spinlock_t *lock = NULL;
+			lock = &mhi_dev_ctxt->mhi_ev_spinlock_list[ring_index];
+			spin_lock(lock);
+			mhi_dev_ctxt->mhi_ev_db_order[ring_index] = 1;
+				MHI_WRITE_DB(mhi_dev_ctxt->event_db_addr,
+						ring_index, db_value);
+			spin_unlock(lock);
 			break;
+		}
 		case MHI_RING_TYPE_XFER_RING:
 		{
+			spin_lock(&mhi_dev_ctxt->db_write_lock[ring_index]);
+			mhi_dev_ctxt->mhi_chan_db_order[ring_index] = 1;
 			MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr,
 					ring_index, db_value);
+			spin_unlock(&mhi_dev_ctxt->db_write_lock[ring_index]);
 			break;
 		}
 		default:
@@ -714,6 +731,8 @@ MHI_STATUS parse_cmd_event(mhi_device_ctxt *mhi_dev_ctxt, mhi_event_pkt *ev_pkt)
 								cmd_pkt))
 				mhi_log(MHI_MSG_INFO,
 					"Failed to process reset cmd\n");
+			atomic_dec(&mhi_dev_ctxt->start_cmd_pending_ack);
+			wake_up_interruptible(mhi_dev_ctxt->chan_start_complete);
 			break;
 		}
 		default:
@@ -737,13 +756,22 @@ MHI_STATUS parse_cmd_event(mhi_device_ctxt *mhi_dev_ctxt, mhi_event_pkt *ev_pkt)
 MHI_STATUS reset_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt)
 {
 	u32 chan  = 0;
-
 	MHI_STATUS ret_val = MHI_STATUS_SUCCESS;
 	mhi_ring *local_chan_ctxt;
 	mhi_chan_ctxt *chan_ctxt;
 	mhi_client_handle *client_handle = NULL;
+	struct mutex *chan_mutex;
 
 	MHI_TRB_GET_INFO(CMD_TRB_CHID, cmd_pkt, chan);
+
+	if (!VALID_CHAN_NR(chan)) {
+		mhi_log(MHI_MSG_ERROR,
+			"Bad channel number for CCE\n");
+		return MHI_STATUS_ERROR;
+	}
+
+	chan_mutex = &mhi_dev_ctxt->mhi_chan_mutex[chan];
+	mutex_lock(chan_mutex);
 	client_handle = mhi_dev_ctxt->client_handle_list[chan];
 	local_chan_ctxt = &mhi_dev_ctxt->mhi_local_chan_ctxt[chan];
 	chan_ctxt = &mhi_dev_ctxt->mhi_ctrl_seg->mhi_cc_list[chan];
@@ -760,9 +788,14 @@ MHI_STATUS reset_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt)
 	chan_ctxt->mhi_trb_write_ptr = chan_ctxt->mhi_trb_ring_base_addr;
 
 	mhi_dev_ctxt->mhi_chan_pend_cmd_ack[chan] = MHI_CMD_NOT_PENDING;
+	mutex_unlock(chan_mutex);
+	mhi_log(MHI_MSG_INFO, "Reset complete starting channel back up.\n");
+	if (MHI_STATUS_SUCCESS != mhi_send_cmd(mhi_dev_ctxt,
+						MHI_COMMAND_START_CHAN,
+						chan))
+		mhi_log(MHI_MSG_CRITICAL, "Failed to restart channel.\n");
 	if (NULL != client_handle)
 		complete(&client_handle->chan_close_complete);
-
 	return ret_val;
 }
 MHI_STATUS start_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt)
@@ -771,6 +804,8 @@ MHI_STATUS start_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt)
 	MHI_TRB_GET_INFO(CMD_TRB_CHID, cmd_pkt, chan);
 	if (!VALID_CHAN_NR(chan))
 		mhi_log(MHI_MSG_ERROR, "Bad chan: 0x%x\n", chan);
+	mhi_dev_ctxt->mhi_chan_pend_cmd_ack[chan] =
+					MHI_CMD_NOT_PENDING;
 
 	mhi_log(MHI_MSG_INFO, "Processed cmd channel start\n");
 	return MHI_STATUS_SUCCESS;
@@ -785,15 +820,16 @@ void mhi_poll_inbound(mhi_client_handle *client_handle,
 	mhi_device_ctxt *mhi_dev_ctxt = NULL;
 	u32 chan = 0;
 	mhi_ring *local_chan_ctxt;
+	struct mutex *chan_mutex = NULL;
 
 	if (NULL == client_handle || NULL == buf || 0 == buf_size ||
 			NULL == client_handle->mhi_dev_ctxt)
 		return;
-
 	mhi_dev_ctxt = client_handle->mhi_dev_ctxt;
 	chan = client_handle->chan;
 	local_chan_ctxt = &mhi_dev_ctxt->mhi_local_chan_ctxt[chan];
-
+	chan_mutex = &mhi_dev_ctxt->mhi_chan_mutex[chan];
+	mutex_lock(chan_mutex);
 	if ((local_chan_ctxt->rp != local_chan_ctxt->ack_rp)) {
 		pending_trb = (mhi_tx_pkt *)(local_chan_ctxt->ack_rp);
 		*buf = (uintptr_t)(pending_trb->buffer_ptr);
@@ -803,6 +839,7 @@ void mhi_poll_inbound(mhi_client_handle *client_handle,
 		*buf = 0;
 		*buf_size = 0;
 	}
+	mutex_unlock(chan_mutex);
 }
 
 MHI_STATUS mhi_client_recycle_trb(mhi_client_handle *client_handle)
@@ -815,8 +852,7 @@ MHI_STATUS mhi_client_recycle_trb(mhi_client_handle *client_handle)
 	u64 db_value;
 	local_ctxt = &client_handle->mhi_dev_ctxt->mhi_local_chan_ctxt[chan];
 
-	 mutex_lock(chan_mutex);
-
+	mutex_lock(chan_mutex);
 	MHI_TX_TRB_SET_LEN(TX_TRB_LEN,
 				(mhi_xfer_pkt *)local_ctxt->ack_rp,
 				TRB_MAX_DATA_SIZE);
@@ -833,7 +869,7 @@ MHI_STATUS mhi_client_recycle_trb(mhi_client_handle *client_handle)
 	    MHI_STATE_M1 == mhi_dev_ctxt->mhi_state)
 		MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr, chan, db_value);
 	atomic_dec(&mhi_dev_ctxt->data_pending);
-	mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_from_dev++;
+	mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_xferd++;
 	mutex_unlock(chan_mutex);
 	return ret_val;
 }
@@ -869,6 +905,16 @@ MHI_STATUS parse_inbound(mhi_device_ctxt *mhi_dev_ctxt, u32 chan,
 
 	client_handle = mhi_dev_ctxt->client_handle_list[chan];
 	local_chan_ctxt = &mhi_dev_ctxt->mhi_local_chan_ctxt[chan];
+
+	if (mhi_dev_ctxt->mhi_local_chan_ctxt[chan].rp ==
+	    mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp) {
+		mhi_dev_ctxt->mhi_chan_cntr[chan].empty_ring_removal++;
+		mhi_wait_for_mdm(mhi_dev_ctxt);
+		return mhi_send_cmd(mhi_dev_ctxt,
+				    MHI_COMMAND_RESET_CHAN,
+				    chan);
+	}
+
 	if (NULL != mhi_dev_ctxt->client_handle_list[chan])
 		result = &mhi_dev_ctxt->client_handle_list[chan]->result;
 
@@ -902,54 +948,80 @@ MHI_STATUS parse_outbound(mhi_device_ctxt *mhi_dev_ctxt, u32 chan,
 			mhi_xfer_pkt *local_ev_trb_loc, u16 xfer_len)
 {
 	mhi_result *result = NULL;
+	MHI_STATUS ret_val = 0;
 	mhi_client_handle *client_handle = NULL;
 	mhi_ring *local_chan_ctxt = NULL;
 	local_chan_ctxt = &mhi_dev_ctxt->mhi_local_chan_ctxt[chan];
 	client_handle = mhi_dev_ctxt->client_handle_list[chan];
+
+	/* If ring is empty */
+	if (mhi_dev_ctxt->mhi_local_chan_ctxt[chan].rp ==
+	    mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp) {
+		mhi_dev_ctxt->mhi_chan_cntr[chan].empty_ring_removal++;
+		mhi_wait_for_mdm(mhi_dev_ctxt);
+		return mhi_send_cmd(mhi_dev_ctxt,
+					MHI_COMMAND_RESET_CHAN,
+					chan);
+	}
+
 	if (NULL != client_handle) {
 		result = &mhi_dev_ctxt->client_handle_list[chan]->result;
-
 		if (NULL != (&client_handle->client_info.mhi_xfer_cb) &&
 		   (0 == (client_handle->pkt_count % client_handle->cb_mod)))
 			client_handle->client_info.mhi_xfer_cb(result);
 	}
-
-	MHI_ASSERT(MHI_STATUS_SUCCESS ==
-		ctxt_del_element(&mhi_dev_ctxt->mhi_local_chan_ctxt[chan],
-				NULL));
+	ret_val = ctxt_del_element(&mhi_dev_ctxt->mhi_local_chan_ctxt[chan],
+						NULL);
 	return MHI_STATUS_SUCCESS;
 }
 
 MHI_STATUS probe_clients(mhi_device_ctxt *mhi_dev_ctxt)
 {
 	int ret_val = 0;
-	ret_val = rmnet_mhi_probe(mhi_dev_ctxt->dev_info->pcie_device);
-	if (0 != ret_val)
-	{
-		mhi_log(MHI_MSG_CRITICAL, "MHI Rmnet Failed to probe.\n");
-		goto error;
-	}
-	ret_val = mhi_shim_probe(mhi_dev_ctxt->dev_info->pcie_device);
-	if (0 != ret_val)
-		mhi_log(MHI_MSG_CRITICAL, "MHI Shim Failed to probe.\n");
-error:
+	mhi_dev_ctxt->mhi_rmnet_dev = platform_device_alloc("mhi_rmnet",-1);
+	ret_val = platform_device_add(mhi_dev_ctxt->mhi_rmnet_dev);
+	if (ret_val)
+		mhi_log(MHI_MSG_CRITICAL, "Failed to add MHI_RmNET device.\n");
+
+	mhi_dev_ctxt->mhi_uci_dev = platform_device_alloc("mhi_uci",-1);
+	ret_val = platform_device_add(mhi_dev_ctxt->mhi_uci_dev);
+
+	if (ret_val)
+		mhi_log(MHI_MSG_CRITICAL, "Failed to add MHI_SHIM device.\n");
 	return ret_val;
 }
 
-MHI_STATUS mhi_wait_for_link_stability(mhi_device_ctxt *mhi_dev_ctxt)
+MHI_STATUS mhi_wait_for_mdm(mhi_device_ctxt *mhi_dev_ctxt)
 {
 	u32 j = 0;
 	while (0xFFFFffff == pcie_read(mhi_dev_ctxt->mmio_addr, MHIREGLEN)
 			&& j <= MHI_MAX_LINK_RETRIES) {
-		mhi_log(MHI_MSG_ERROR,
-				"LINK INSTABILITY DETECTED, retry %d\n", j);
+		mhi_log(MHI_MSG_CRITICAL,
+				"Could not access MDM retry %d\n", j);
 		msleep(MHI_LINK_STABILITY_WAIT_MS);
 		if (MHI_MAX_LINK_RETRIES == j) {
 			mhi_log(MHI_MSG_CRITICAL,
-				"LINK INSTABILITY DETECTED, FAILING!\n");
+				"Could not access MDM, FAILING!\n");
 			return MHI_STATUS_ERROR;
 		}
 		j++;
 	}
 	return MHI_STATUS_SUCCESS;
+}
+int mhi_get_chan_max_buffers(u32 chan)
+{
+	if (IS_SOFTWARE_CHANNEL(chan))
+		return MAX_NR_TRBS_PER_SOFT_CHAN - 1;
+	else
+		return MAX_NR_TRBS_PER_HARD_CHAN - 1;
+}
+
+int mhi_get_max_buffers(mhi_client_handle *client_handle)
+{
+	return mhi_get_chan_max_buffers(client_handle->chan);
+}
+
+int mhi_get_epid(mhi_client_handle *client_handle)
+{
+	return MHI_EPID;
 }
