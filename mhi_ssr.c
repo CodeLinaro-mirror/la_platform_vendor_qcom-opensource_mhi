@@ -95,6 +95,7 @@ void mhi_link_state_cb(struct msm_pcie_notify *notify)
 {
 	unsigned long flags;
 	MHI_STATUS ret_val;
+	int r;
 	mhi_pcie_dev_info *mhi_pcie_dev = notify->data;
 	mhi_device_ctxt *mhi_dev_ctxt = NULL;
 	mhi_log(MHI_MSG_INFO, "Entered\n");
@@ -108,19 +109,40 @@ void mhi_link_state_cb(struct msm_pcie_notify *notify)
 	case MSM_PCIE_EVENT_LINKDOWN:
 		mhi_log(MHI_MSG_INFO,
 			"Received Link Down Callback\n");
-		mhi_dev_ctxt->link_up = 0;
+		if (NULL == mhi_dev_ctxt)
+			return;
+		switch(hrtimer_try_to_cancel(&mhi_dev_ctxt->inactivity_tmr))
+		{
+		case 0:
+			mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+				"Timer was not active\n");
+			break;
+		case 1:
+			mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+				"Timer was active\n");
+			break;
+		case -1:
+			mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+				"Timer executing and can't stop\n");
+		}
 		mhi_log(MHI_MSG_CRITICAL,
 			"Informing clients of MHI that link is down\n");
 		write_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
+		mhi_dev_ctxt->link_up = 0;
 		mhi_dev_ctxt->mhi_state = MHI_STATE_RESET;
-		ret_val = gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 0);
+		ret_val = mhi_deassert_device_wake(mhi_dev_ctxt);
 		write_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 		//mhi_notify_clients(mhi_dev_ctxt, MHI_CB_MHI_DISABLED);
 		mhi_dev_ctxt->mhi_initialized = 0;
+		r =
+		msm_bus_scale_client_update_request(mhi_dev_ctxt->bus_client, 0);
+		if (r)
+			mhi_log(MHI_MSG_INFO,
+				"Failed to scale bus request to sleep set.\n");
 		mhi_pcie_dev->link_down_cntr++;
 		break;
 	case MSM_PCIE_EVENT_LINKUP:
-		ret_val = gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+
 		if (0 == mhi_pcie_dev->link_up_cntr) {
 		mhi_log(MHI_MSG_INFO,
 			"Initializing MHI for the first time\n");
@@ -129,9 +151,15 @@ void mhi_link_state_cb(struct msm_pcie_notify *notify)
 			pci_set_master(mhi_pcie_dev->pcie_device);
 		} else {
 			mhi_log(MHI_MSG_INFO,
-		"Received Link Up Callback\n");
+				"Received Link Up Callback\n");
 		}
+		mhi_assert_device_wake(mhi_dev_ctxt);
 		mhi_dev_ctxt->link_up = 1;
+		r =
+		msm_bus_scale_client_update_request(mhi_dev_ctxt->bus_client, 1);
+		if (r)
+		mhi_log(MHI_MSG_INFO,
+			"Failed to scale bus request to active set.\n");
 		ret_val = mhi_init_state_transition(mhi_dev_ctxt,
 				mhi_dev_ctxt->base_state);
 		if (MHI_STATUS_SUCCESS != ret_val) {
@@ -160,6 +188,8 @@ int mhi_ssr_notify_cb(struct notifier_block *nb,
 	mhi_log(MHI_MSG_VERBOSE,
 		"Received Subsystem event 0x%lx, from esoc %p\n",
 		action, data);
+	if (NULL != mhi_dev_ctxt)
+		mhi_dev_ctxt->esoc_notif = action;
 	switch (action) {
 	case SUBSYS_AFTER_POWERUP:
 		mhi_log(MHI_MSG_VERBOSE,
@@ -173,7 +203,7 @@ int mhi_ssr_notify_cb(struct notifier_block *nb,
 		 * no more dbs can be written to the device */
 		mhi_dev_ctxt->link_up = 0;
 		mhi_dev_ctxt->mhi_state = MHI_STATE_RESET;
-		ret_val = gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+		ret_val = mhi_assert_device_wake(mhi_dev_ctxt);
 		write_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 		mhi_notify_clients(mhi_dev_ctxt, MHI_CB_MHI_DISABLED);
 		mhi_dev_ctxt->mhi_initialized = 0;

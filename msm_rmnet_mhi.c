@@ -27,8 +27,8 @@
 
 #define RMNET_MHI_DRIVER_NAME "rmnet_mhi"
 #define RMNET_MHI_DEV_NAME    "rmnet_mhi%d"
-#define MHI_DEFAULT_MTU        2000
-#define MHI_DEFAULT_MRU        2000
+#define MHI_DEFAULT_MTU        8000
+#define MHI_DEFAULT_MRU        8000
  /* TODO: This will go to the MHI Core HDR I guess */
 #define MHI_MAX_MRU            0xFFFF
 #define MHI_NAPI_WEIGHT_VALUE  12
@@ -262,7 +262,7 @@ static int rmnet_mhi_poll(struct napi_struct *napi, int budget)
 			pr_err("%s: DMA mapping error in polling function",
 			       __func__);
 			/* TODO: Handle error */
-			kfree_skb(skb);
+			dev_kfree_skb_irq(skb);
 			break;
 		}
 
@@ -275,7 +275,7 @@ static int rmnet_mhi_poll(struct napi_struct *napi, int budget)
 			       __func__);
 			dma_unmap_single(&(dev->dev), dma_addr, skb->len,
 							 DMA_FROM_DEVICE);
-			kfree_skb(skb);
+			dev_kfree_skb_irq(skb);
 			break;
 		}
 
@@ -290,7 +290,7 @@ static int rmnet_mhi_poll(struct napi_struct *napi, int budget)
 			dma_unmap_single(&(dev->dev), dma_addr, skb->len,
 							 DMA_FROM_DEVICE);
 
-			kfree_skb(skb);
+			dev_kfree_skb_irq(skb);
 			break;
 		}
 
@@ -384,7 +384,7 @@ void rmnet_mhi_tx_cb(mhi_cb_info *cb_info)
 			else {
 				dma_unmap_single(&(dev->dev), dma_addr,
 						 skb->len, DMA_TO_DEVICE);
-				kfree_skb(skb);
+				dev_kfree_skb_irq(skb);
 			}
 			burst_counter++;
 
