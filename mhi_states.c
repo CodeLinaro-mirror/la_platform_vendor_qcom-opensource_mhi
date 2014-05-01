@@ -99,7 +99,6 @@ int mhi_state_change_thread(void *ctxt)
 		}
 		mutex_lock(work_q->q_mutex);
 		cur_work_item = *(STATE_TRANSITION *)(state_change_q->rp);
-		*(STATE_TRANSITION *)(state_change_q->rp) = 0xDEADBEEF;
 		ret_val = ctxt_del_element(&work_q->q_info, NULL);
 		MHI_ASSERT(ret_val == MHI_STATUS_SUCCESS);
 		mutex_unlock(work_q->q_mutex);
@@ -301,18 +300,20 @@ MHI_STATUS process_M0_transition(mhi_device_ctxt *mhi_dev_ctxt,
 	if (mhi_dev_ctxt->mhi_initialized) {
 		/* Bump up the vote for pending data */
 		read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
+		mhi_dev_ctxt->mhi_state = MHI_STATE_M0;
 		atomic_inc(&mhi_dev_ctxt->data_pending);
-		gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+		mhi_assert_device_wake(mhi_dev_ctxt);
 		read_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 
 		ring_all_ev_dbs(mhi_dev_ctxt);
 		ring_all_chan_dbs(mhi_dev_ctxt);
 		ring_all_cmd_dbs(mhi_dev_ctxt);
-		wake_up_interruptible(mhi_dev_ctxt->M0_event);
 		atomic_dec(&mhi_dev_ctxt->data_pending);
-	} else {
-	wake_up_interruptible(mhi_dev_ctxt->M0_event);
 	}
+	wake_up_interruptible(mhi_dev_ctxt->M0_event);
+	hrtimer_start(&mhi_dev_ctxt->inactivity_tmr,
+				mhi_dev_ctxt->inactivity_timeout,
+				HRTIMER_MODE_REL);
 	return MHI_STATUS_SUCCESS;
 }
 
@@ -340,7 +341,7 @@ void ring_all_ev_dbs(mhi_device_ctxt *mhi_dev_ctxt)
 			(uintptr_t)mhi_dev_ctxt->mhi_local_event_ctxt[event_ring_index].wp);
 
 		if (0 == mhi_dev_ctxt->mhi_ev_db_order[event_ring_index]) {
-			MHI_WRITE_DB(mhi_dev_ctxt->event_db_addr,
+			MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->event_db_addr,
 				event_ring_index, db_value);
 		}
 		mhi_dev_ctxt->mhi_ev_db_order[event_ring_index] = 0;
@@ -378,7 +379,7 @@ void ring_all_cmd_dbs(mhi_device_ctxt *mhi_dev_ctxt)
 	db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_cmd_ctxt[0].wp);
 	if (0 == mhi_dev_ctxt->cmd_ring_order)
-		MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr, 0, db_value);
+		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->cmd_db_addr, 0, db_value);
 	mhi_dev_ctxt->cmd_ring_order = 0;
 	mutex_unlock(cmd_mutex);
 }
@@ -391,7 +392,7 @@ void conditional_chan_db_write(mhi_device_ctxt *mhi_dev_ctxt, u32 chan)
 	if (0 == mhi_dev_ctxt->mhi_chan_db_order[chan]) {
 		db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp);
-		MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr,
+		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->channel_db_addr,
 				chan, db_value);
 	}
 	mhi_dev_ctxt->mhi_chan_db_order[chan] = 0;
@@ -407,24 +408,23 @@ MHI_STATUS process_M1_transition(mhi_device_ctxt  *mhi_dev_ctxt,
 	mhi_log(MHI_MSG_INFO, "Allowing transition to M2\n");
 	mhi_dev_ctxt->m0_m1++;
 	mhi_dev_ctxt->mhi_state = MHI_STATE_M2;
-	/*
-	mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+	mhi_log(MHI_MSG_VERBOSE,
 		"Cancelling Inactivity timer\n");
-	/
 	switch(hrtimer_try_to_cancel(&mhi_dev_ctxt->inactivity_tmr))
 	{
 	case 0:
-		mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 			"Timer was not active\n");
 		break;
 	case 1:
-		mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 			"Timer was active\n");
 		break;
 	case -1:
-		mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
+		mhi_log(MHI_MSG_VERBOSE,
 			"Timer executing and can't stop\n");
-	} */
+		break;
+	}
 	wmb();
 	//TODO:  Stop xfers from occuring?
 	MHI_REG_WRITE_FIELD(mhi_dev_ctxt->mmio_addr, MHICTRL,
@@ -566,6 +566,20 @@ MHI_STATUS process_M3_transition(mhi_device_ctxt *mhi_dev_ctxt,
 	unsigned long flags;
 	mhi_log(MHI_MSG_INFO | MHI_DBG_POWER,
 			"Processing M3 state transition\n");
+	switch(hrtimer_try_to_cancel(&mhi_dev_ctxt->inactivity_tmr))
+	{
+	case 0:
+		mhi_log(MHI_MSG_VERBOSE,
+			"Timer was not active\n");
+		break;
+	case 1:
+		mhi_log(MHI_MSG_VERBOSE,
+			"Timer was active\n");
+		break;
+	case -1:
+		mhi_log(MHI_MSG_VERBOSE,
+			"Timer executing and can't stop\n");
+	}
 	write_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
 	mhi_dev_ctxt->mhi_state = MHI_STATE_M3;
 	mhi_dev_ctxt->pending_M3 = 0;
@@ -622,7 +636,7 @@ MHI_STATUS process_AMSS_transition(mhi_device_ctxt *mhi_dev_ctxt,
 	mhi_log(MHI_MSG_INFO, "Processing AMSS state transition\n");
 	write_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
 	atomic_inc(&mhi_dev_ctxt->data_pending);
-	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+	mhi_assert_device_wake(mhi_dev_ctxt);
 	write_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 	for (chan = 0; chan <= MHI_MAX_CHANNELS; ++chan) {
 		if (VALID_CHAN_NR(chan)) {
