@@ -130,7 +130,7 @@ MHI_STATUS mhi_init_device_ctxt(mhi_pcie_dev_info *dev_info,
 		return MHI_STATUS_ERROR;
 	}
 	(*mhi_device)->dev_info = dev_info;
-	(*mhi_device)->dev_props = dev_info->core;
+	(*mhi_device)->dev_props = &dev_info->core;
 
 	return MHI_STATUS_SUCCESS;
 
@@ -543,7 +543,14 @@ MHI_STATUS mhi_init_contexts(mhi_device_ctxt *mhi_device)
 		MHI_GET_EVENT_RING_INFO(EVENT_RING_MSI_VEC,
 					mhi_device->ev_ring_props[i],
 					msi_vec);
-		intmod_t = (SECONDARY_EVENT_RING == i) ? 10 : 0;
+		switch (i) {
+		case SECONDARY_EVENT_RING:
+			intmod_t = 10;
+			break;
+		case TERTIARY_EVENT_RING:
+			intmod_t = 6;
+			break;
+		}
 		event_ring_index = mhi_device->alloced_ev_rings[i];
 		event_ctxt = &mhi_ctrl->mhi_ec_list[event_ring_index];
 		local_event_ctxt =
@@ -718,8 +725,5 @@ MHI_STATUS mhi_init_timers(mhi_device_ctxt *mhi_dev_ctxt)
 	mhi_dev_ctxt->inactivity_tmr.function = mhi_initiate_M1;
 	mhi_log(MHI_MSG_CRITICAL | MHI_DBG_POWER,
 		"Starting Inactivity timer\n");
-	hrtimer_start(&mhi_dev_ctxt->inactivity_tmr,
-				mhi_dev_ctxt->inactivity_timeout,
-				HRTIMER_MODE_REL);
 	return MHI_STATUS_SUCCESS;
 }

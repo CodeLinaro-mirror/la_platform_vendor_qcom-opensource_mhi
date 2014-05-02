@@ -102,14 +102,14 @@ int mhi_init_gpios(mhi_pcie_dev_info *mhi_pcie_dev)
 		return -EIO;
 		break;
 	default:
-		mhi_pcie_dev->mhi_ctxt->device_wake = ret_val;
+		mhi_pcie_dev->core.device_wake_gpio = ret_val;
 		mhi_log(MHI_MSG_CRITICAL,
 			"Got DEVICE_WAKE GPIO nr 0x%x from device tree\n",
-			mhi_pcie_dev->mhi_ctxt->device_wake);
+			mhi_pcie_dev->core.device_wake_gpio);
 		break;
 	}
 
-	ret_val = gpio_request(mhi_pcie_dev->mhi_ctxt->device_wake, "mhi");
+	ret_val = gpio_request(mhi_pcie_dev->core.device_wake_gpio, "mhi");
 	if (ret_val) {
 		mhi_log(MHI_MSG_VERBOSE,
 			"Could not obtain device WAKE gpio\n");
@@ -117,12 +117,12 @@ int mhi_init_gpios(mhi_pcie_dev_info *mhi_pcie_dev)
 	mhi_log(MHI_MSG_VERBOSE,
 		"Attempting to set output direction to DEVICE_WAKE gpio\n");
 	/* This GPIO must never sleep as it can be set in timer ctxt */
-	gpio_set_value_cansleep(mhi_pcie_dev->mhi_ctxt->device_wake, 0);
+	gpio_set_value_cansleep(mhi_pcie_dev->core.device_wake_gpio, 0);
 	if (ret_val)
 		mhi_log(MHI_MSG_VERBOSE,
 		"Could not set GPIO to not sleep!\n");
 
-	ret_val = gpio_direction_output(mhi_pcie_dev->mhi_ctxt->device_wake, 1);
+	ret_val = gpio_direction_output(mhi_pcie_dev->core.device_wake_gpio, 1);
 
 	if (ret_val) {
 		mhi_log(MHI_MSG_VERBOSE,
@@ -132,7 +132,7 @@ int mhi_init_gpios(mhi_pcie_dev_info *mhi_pcie_dev)
 	return 0;
 
 mhi_gpio_dir_err:
-	gpio_free(mhi_pcie_dev->mhi_ctxt->device_wake);
+	gpio_free(mhi_pcie_dev->core.device_wake_gpio);
 	return -EIO;
 }
 MHI_STATUS mhi_open_channel(mhi_client_handle **client_handle,
@@ -185,7 +185,9 @@ MHI_STATUS mhi_open_channel(mhi_client_handle **client_handle,
 		(*client_handle)->cb_mod = 1;
 
 	if (MHI_CLIENT_IP_HW_0_OUT  == chan)
-		(*client_handle)->intmod_t = 3;
+		(*client_handle)->intmod_t = 10;
+	if (MHI_CLIENT_IP_HW_0_IN  == chan)
+		(*client_handle)->intmod_t = 10;
 	mhi_log(MHI_MSG_VERBOSE,
 		"Successfuly started chan 0x%x\n", chan);
 
@@ -216,7 +218,7 @@ void ring_ev_db(mhi_device_ctxt *mhi_dev_ctxt, u32 event_ring_index)
 		&mhi_dev_ctxt->mhi_local_event_ctxt[event_ring_index];
 	db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)event_ctxt->wp);
-	MHI_WRITE_DB(mhi_dev_ctxt->event_db_addr,
+	MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->event_db_addr,
 				event_ring_index, db_value);
 }
 /**
@@ -341,12 +343,13 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	chan = client_handle->chan;
 	chan_ctxt = &mhi_dev_ctxt->mhi_ctrl_seg->mhi_cc_list[chan];
 
-		/* Bump up the vote for pending data */
-		read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
+	/* Bump up the vote for pending data */
+	read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
 
 	atomic_inc(&mhi_dev_ctxt->data_pending);
 	mhi_dev_ctxt->m1_m0++;
-	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+	if (mhi_dev_ctxt->link_up)
+		mhi_assert_device_wake(mhi_dev_ctxt);
 	read_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 
 
@@ -354,7 +357,7 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	ret_val = ctxt_add_element(&mhi_dev_ctxt->mhi_local_chan_ctxt[chan],
 				(void *)&pkt_loc);
 	if (unlikely(MHI_STATUS_SUCCESS != ret_val)) {
-		mhi_log(MHI_MSG_INFO, "Failed to insert trb in xfer ring\n");
+		mhi_log(MHI_MSG_CRITICAL, "Failed to insert trb in xfer ring\n");
 		goto error;
 	}
 
@@ -374,20 +377,21 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	MHI_TRB_SET_INFO(TX_TRB_TYPE, pkt_loc, MHI_PKT_TYPE_TRANSFER);
 	MHI_TX_TRB_SET_LEN(TX_TRB_LEN, pkt_loc, buf_len);
 
+	spin_lock_irqsave(&mhi_dev_ctxt->db_write_lock[chan], flags);
 	if (likely(((MHI_STATE_M0 == mhi_dev_ctxt->mhi_state) ||
 		(MHI_STATE_M1 == mhi_dev_ctxt->mhi_state)) &&
 		(chan_ctxt->mhi_chan_state == MHI_CHAN_STATE_RUNNING))) {
-		spin_lock_irqsave(&mhi_dev_ctxt->db_write_lock[chan], flags);
 		mhi_dev_ctxt->mhi_chan_db_order[chan]++;
 		db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp);
-		MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr, chan, db_value);
-		spin_unlock_irqrestore(&mhi_dev_ctxt->db_write_lock[chan], flags);
+		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->channel_db_addr, chan, db_value);
+
 	} else {
 		mhi_log(MHI_MSG_INFO,
 			"Current MHI mhi_dev_ctxt state %d, not M0 or M1\n",
 			mhi_dev_ctxt->mhi_state);
 	}
+	spin_unlock_irqrestore(&mhi_dev_ctxt->db_write_lock[chan], flags);
 	/* If there are no clients still sending we can trigger our
 	 * inactivity timer */
 	atomic_dec(&mhi_dev_ctxt->data_pending);
@@ -423,7 +427,7 @@ MHI_STATUS mhi_send_cmd(mhi_device_ctxt *mhi_dev_ctxt,
 			"Invalid channel id, received id: 0x%x", chan);
 		goto error_general;
 	}
-	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+	mhi_assert_device_wake(mhi_dev_ctxt);
 	/*If there is a cmd pending a device confirmation, do not send anymore
 	  for this channel */
 	if (MHI_CMD_PENDING == mhi_dev_ctxt->mhi_chan_pend_cmd_ack[chan])
@@ -505,7 +509,7 @@ MHI_STATUS mhi_send_cmd(mhi_device_ctxt *mhi_dev_ctxt,
 	if (MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
 		MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) {
 		mhi_dev_ctxt->cmd_ring_order++;
-		MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr, 0, db_value);
+		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->cmd_db_addr, 0, db_value);
 	}
 	mhi_log(MHI_MSG_VERBOSE, "Sent command 0x%x for chan 0x%x\n", cmd, chan);
 	mutex_unlock(&mhi_dev_ctxt->mhi_cmd_mutex_list[PRIMARY_CMD_RING]);
@@ -685,8 +689,8 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 	}
 	atomic_inc(&mhi_dev_ctxt->data_pending);
 	/* Asserting Device Wake here, will imediately wake mdm */
-	if (MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
-	    MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) {
+	if ((MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
+	    MHI_STATE_M1 == mhi_dev_ctxt->mhi_state) && mhi_dev_ctxt->link_up) {
 		switch (ring_type) {
 		case MHI_RING_TYPE_CMD_RING:
 		{
@@ -695,7 +699,7 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 				&mhi_dev_ctxt->mhi_cmd_mutex_list[PRIMARY_CMD_RING];
 			mutex_lock(cmd_mutex);
 			mhi_dev_ctxt->cmd_ring_order = 1;
-			MHI_WRITE_DB(mhi_dev_ctxt->cmd_db_addr,
+			MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->cmd_db_addr,
 					ring_index, db_value);
 			mutex_unlock(cmd_mutex);
 			break;
@@ -707,7 +711,7 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 			lock = &mhi_dev_ctxt->mhi_ev_spinlock_list[ring_index];
 			spin_lock_irqsave(lock, flags);
 			mhi_dev_ctxt->mhi_ev_db_order[ring_index] = 1;
-				MHI_WRITE_DB(mhi_dev_ctxt->event_db_addr,
+				MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->event_db_addr,
 						ring_index, db_value);
 			spin_unlock_irqrestore(lock, flags);
 			break;
@@ -717,7 +721,7 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 			unsigned long flags = 0;
 			spin_lock_irqsave(&mhi_dev_ctxt->db_write_lock[ring_index], flags);
 			mhi_dev_ctxt->mhi_chan_db_order[ring_index] = 1;
-			MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr,
+			MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->channel_db_addr,
 					ring_index, db_value);
 			spin_unlock_irqrestore(&mhi_dev_ctxt->db_write_lock[ring_index],
 						flags);
@@ -876,8 +880,6 @@ MHI_STATUS start_chan_cmd(mhi_device_ctxt *mhi_dev_ctxt, mhi_cmd_pkt *cmd_pkt)
 	mhi_log(MHI_MSG_INFO, "Processed cmd channel start\n");
 	return MHI_STATUS_SUCCESS;
 }
-void assert_device_wake()
-{}
 
 void mhi_poll_inbound(mhi_client_handle *client_handle,
 			uintptr_t *buf, ssize_t *buf_size)
@@ -933,11 +935,13 @@ MHI_STATUS mhi_client_recycle_trb(mhi_client_handle *client_handle)
 					(uintptr_t)local_ctxt->wp);
 	read_lock_irqsave(&mhi_dev_ctxt->xfer_lock, flags);
 	atomic_inc(&mhi_dev_ctxt->data_pending);
-	gpio_direction_output(MHI_DEVICE_WAKE_GPIO, 1);
+	 if (mhi_dev_ctxt->link_up) {
+		mhi_assert_device_wake(mhi_dev_ctxt);
+	}
 	read_unlock_irqrestore(&mhi_dev_ctxt->xfer_lock, flags);
 	if (MHI_STATE_M0 == mhi_dev_ctxt->mhi_state ||
 	    MHI_STATE_M1 == mhi_dev_ctxt->mhi_state)
-		MHI_WRITE_DB(mhi_dev_ctxt->channel_db_addr, chan, db_value);
+		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->channel_db_addr, chan, db_value);
 	atomic_dec(&mhi_dev_ctxt->data_pending);
 	mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_xferd++;
 	mutex_unlock(chan_mutex);
@@ -1107,4 +1111,18 @@ int mhi_get_max_buffers(mhi_client_handle *client_handle)
 int mhi_get_epid(mhi_client_handle *client_handle)
 {
 	return MHI_EPID;
+}
+int mhi_assert_device_wake(mhi_device_ctxt *mhi_dev_ctxt)
+{
+	mhi_log(MHI_MSG_VERBOSE, "GPIO %d\n",
+			mhi_dev_ctxt->dev_props->device_wake_gpio);
+	gpio_direction_output(mhi_dev_ctxt->dev_props->device_wake_gpio, 1);
+	return 0;
+}
+int mhi_deassert_device_wake(mhi_device_ctxt *mhi_dev_ctxt)
+{
+	mhi_log(MHI_MSG_VERBOSE, "GPIO %d\n",
+			mhi_dev_ctxt->dev_props->device_wake_gpio);
+	gpio_direction_output(mhi_dev_ctxt->dev_props->device_wake_gpio, 0);
+	return 0;
 }
