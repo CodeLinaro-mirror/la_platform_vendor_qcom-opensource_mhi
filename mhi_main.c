@@ -77,6 +77,43 @@ mhi_pcie_read_ep_config_err:
 	return -EIO;
 }
 
+int mhi_cpu_notifier_cb(struct notifier_block *nfb, unsigned long action,
+			void *hcpu)
+{
+	u32 cpu = (u32)hcpu;
+	u32 irq_to_affin = 0;
+	mhi_device_ctxt *mhi_dev_ctxt = container_of(nfb,
+						mhi_device_ctxt,
+						mhi_cpu_notifier);
+	if (NULL == mhi_dev_ctxt)
+		return NOTIFY_BAD;
+	if (action == CPU_ONLINE) {
+		switch(cpu) {
+		case 0:
+			break;
+		default:
+			mhi_log(MHI_MSG_INFO,
+				"Moving irqs to core %d, moved %d times\n",
+				cpu, mhi_dev_ctxt->nr_irq_migrations++);
+
+			MHI_GET_EVENT_RING_INFO(EVENT_RING_MSI_VEC,
+			mhi_dev_ctxt->ev_ring_props[TERTIARY_EVENT_RING], irq_to_affin);
+			irq_to_affin += mhi_dev_ctxt->dev_props->irq_base;
+			mhi_log(MHI_MSG_VERBOSE, "Moving irq %d, to core %d\n",
+						irq_to_affin, cpu);
+			irq_set_affinity(irq_to_affin, get_cpu_mask(cpu));
+			MHI_GET_EVENT_RING_INFO(EVENT_RING_MSI_VEC,
+			mhi_dev_ctxt->ev_ring_props[SECONDARY_EVENT_RING], irq_to_affin);
+			irq_to_affin += mhi_dev_ctxt->dev_props->irq_base;
+			mhi_log(MHI_MSG_VERBOSE, "Moving irq %d, to core %d\n",
+						irq_to_affin, cpu);
+			irq_set_affinity(irq_to_affin, get_cpu_mask(cpu));
+		break;
+		}
+	}
+	return NOTIFY_OK;
+}
+
 int mhi_init_gpios(mhi_pcie_dev_info *mhi_pcie_dev)
 {
 	int ret_val = 0;
@@ -384,8 +421,16 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 		mhi_dev_ctxt->mhi_chan_db_order[chan]++;
 		db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp);
+		if (IS_HARDWARE_CHANNEL(chan) && (chan % 2)) {
+			if ((mhi_dev_ctxt->mhi_chan_cntr[chan].pkts_xferd %
+						MHI_XFER_DB_INTERVAL) == 0) {
+				MHI_WRITE_DB(mhi_dev_ctxt,
+						mhi_dev_ctxt->channel_db_addr,
+						chan, db_value);
+			}
+		} else {
 		MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->channel_db_addr, chan, db_value);
-
+		}
 	} else {
 		mhi_log(MHI_MSG_INFO,
 			"Current MHI mhi_dev_ctxt state %d, not M0 or M1\n",
@@ -711,8 +756,12 @@ MHI_STATUS recycle_trb_and_ring(mhi_device_ctxt *mhi_dev_ctxt,
 			lock = &mhi_dev_ctxt->mhi_ev_spinlock_list[ring_index];
 			spin_lock_irqsave(lock, flags);
 			mhi_dev_ctxt->mhi_ev_db_order[ring_index] = 1;
+			if ((mhi_dev_ctxt->ev_counter[ring_index] %
+						MHI_EV_DB_INTERVAL) == 0) {
 				MHI_WRITE_DB(mhi_dev_ctxt, mhi_dev_ctxt->event_db_addr,
 						ring_index, db_value);
+			}
+			mhi_dev_ctxt->ev_counter[ring_index]++;
 			spin_unlock_irqrestore(lock, flags);
 			break;
 		}
