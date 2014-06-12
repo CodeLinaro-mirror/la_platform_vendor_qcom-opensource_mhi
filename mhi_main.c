@@ -81,20 +81,13 @@ static void mhi_move_interrupts(mhi_device_ctxt *mhi_dev_ctxt, u32 cpu)
 {
 	u32 irq_to_affin = 0;
 
-	mhi_log(MHI_MSG_INFO, "Moving irqs to core %d, moved %d times\n",
-		cpu, mhi_dev_ctxt->nr_irq_migrations++);
-
 	MHI_GET_EVENT_RING_INFO(EVENT_RING_MSI_VEC,
 	mhi_dev_ctxt->ev_ring_props[TERTIARY_EVENT_RING], irq_to_affin);
 	irq_to_affin += mhi_dev_ctxt->dev_props->irq_base;
-	mhi_log(MHI_MSG_VERBOSE, "Moving irq %d, to core %d\n",
-				irq_to_affin, cpu);
 	irq_set_affinity(irq_to_affin, get_cpu_mask(cpu));
 	MHI_GET_EVENT_RING_INFO(EVENT_RING_MSI_VEC,
 	mhi_dev_ctxt->ev_ring_props[SECONDARY_EVENT_RING], irq_to_affin);
 	irq_to_affin += mhi_dev_ctxt->dev_props->irq_base;
-	mhi_log(MHI_MSG_VERBOSE, "Moving irq %d, to core %d\n",
-				irq_to_affin, cpu);
 	irq_set_affinity(irq_to_affin, get_cpu_mask(cpu));
 }
 
@@ -435,7 +428,7 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 	spin_lock_irqsave(&mhi_dev_ctxt->db_write_lock[chan], flags);
 	if (likely(((MHI_STATE_M0 == mhi_dev_ctxt->mhi_state) ||
 		(MHI_STATE_M1 == mhi_dev_ctxt->mhi_state)) &&
-		(chan_ctxt->mhi_chan_state == MHI_CHAN_STATE_RUNNING))) {
+		(chan_ctxt->mhi_chan_state != MHI_CHAN_STATE_ERROR))) {
 		mhi_dev_ctxt->mhi_chan_db_order[chan]++;
 		db_value = mhi_v2p_addr(mhi_dev_ctxt->mhi_ctrl_seg_info,
 			(uintptr_t)mhi_dev_ctxt->mhi_local_chan_ctxt[chan].wp);
@@ -451,8 +444,8 @@ MHI_STATUS mhi_queue_xfer(mhi_client_handle *client_handle,
 		}
 	} else {
 		mhi_log(MHI_MSG_INFO,
-			"Current MHI mhi_dev_ctxt state %d, not M0 or M1\n",
-			mhi_dev_ctxt->mhi_state);
+			"Could not write doorbell MHI state %d, Chan state %d\n",
+			mhi_dev_ctxt->mhi_state, chan_ctxt->mhi_chan_state);
 	}
 	spin_unlock_irqrestore(&mhi_dev_ctxt->db_write_lock[chan], flags);
 	/* If there are no clients still sending we can trigger our
@@ -674,8 +667,8 @@ MHI_STATUS parse_xfer_event(mhi_device_ctxt *ctxt, mhi_event_pkt *event)
 			}
 
 			client_handle = mhi_dev_ctxt->client_handle_list[chan];
-			client_handle->pkt_count++;
 			if (NULL != client_handle) {
+				client_handle->pkt_count++;
 				result = &client_handle->result;
 				result->payload_buf = trb_data_loc;
 				result->bytes_xferd = xfer_len;
